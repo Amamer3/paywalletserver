@@ -1,0 +1,1147 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "PayWallet API",
+    "description": "Card-to-wallet backend (JWT + TOTP 2FA, Paystack). Amounts in transactions are in **pesewas** where noted; display uses GHS.\n\n**Errors:** Unless noted, failed requests may return **400** (validation `details` or `AppError`), **401** (`Unauthorized` / invalid token), **403** (`AppError`), **404**, **409**, **429**, **500** (`{ \"error\": \"Internal server error\" }`), or **502** (Paystack). **204** responses have no body.",
+    "version": "1.0.0"
+  },
+  "servers": [{ "url": "/", "description": "Current host" }],
+  "tags": [
+    { "name": "Auth", "description": "Registration, login, JWT refresh, TOTP 2FA" },
+    { "name": "Wallet", "description": "Balance and transaction history (requires 2FA)" },
+    { "name": "Deposit", "description": "Paystack deposit initiation (requires 2FA)" },
+    { "name": "Transfer", "description": "MoMo withdrawals (requires 2FA)" },
+    { "name": "Webhook", "description": "Paystack webhooks (HMAC verification)" },
+    { "name": "Admin", "description": "Admin dashboard (ADMIN role)" }
+  ],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {
+        "type": "http",
+        "scheme": "bearer",
+        "bearerFormat": "JWT",
+        "description": "Access token from login or verify-2fa"
+      }
+    },
+    "schemas": {
+      "ValidationErrorBody": {
+        "type": "object",
+        "required": ["error", "details"],
+        "properties": {
+          "error": { "type": "string", "example": "Validation failed" },
+          "details": {
+            "type": "object",
+            "description": "Zod flatten() output",
+            "properties": {
+              "formErrors": { "type": "array", "items": { "type": "string" } },
+              "fieldErrors": { "type": "object", "additionalProperties": true }
+            }
+          }
+        }
+      },
+      "AppErrorBody": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": { "type": "string", "description": "Human-readable message" },
+          "code": { "type": "string", "description": "Optional machine code" }
+        }
+      },
+      "UnauthorizedBody": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": { "type": "string", "example": "Unauthorized" }
+        }
+      },
+      "RegisterBody": {
+        "type": "object",
+        "required": ["email", "phone", "fullName", "password"],
+        "properties": {
+          "email": { "type": "string", "format": "email" },
+          "phone": { "type": "string", "example": "+233241234567" },
+          "fullName": { "type": "string" },
+          "password": { "type": "string", "minLength": 8 }
+        }
+      },
+      "RegisterCreated": {
+        "type": "object",
+        "required": ["userId", "message"],
+        "properties": {
+          "userId": { "type": "string", "format": "uuid" },
+          "message": { "type": "string" }
+        }
+      },
+      "BootstrapAdminBody": {
+        "type": "object",
+        "required": ["secret", "email", "phone", "fullName", "password"],
+        "properties": {
+          "secret": {
+            "type": "string",
+            "description": "Must equal BOOTSTRAP_ADMIN_SECRET when bootstrap is enabled"
+          },
+          "email": { "type": "string", "format": "email" },
+          "phone": { "type": "string" },
+          "fullName": { "type": "string" },
+          "password": { "type": "string", "minLength": 8 }
+        }
+      },
+      "LoginBody": {
+        "type": "object",
+        "required": ["email", "password"],
+        "properties": {
+          "email": { "type": "string", "format": "email" },
+          "password": { "type": "string" }
+        }
+      },
+      "LoginResponse": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": ["requires2FA", "preAuthToken"],
+            "properties": {
+              "requires2FA": { "type": "boolean", "enum": [true] },
+              "preAuthToken": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "required": ["requires2FA", "accessToken", "refreshToken"],
+            "properties": {
+              "requires2FA": { "type": "boolean", "enum": [false] },
+              "accessToken": { "type": "string" },
+              "refreshToken": { "type": "string" }
+            }
+          }
+        ]
+      },
+      "Verify2FABody": {
+        "type": "object",
+        "required": ["preAuthToken", "totp"],
+        "properties": {
+          "preAuthToken": { "type": "string" },
+          "totp": { "type": "string", "pattern": "^[0-9]{6}$" }
+        }
+      },
+      "TokensPair": {
+        "type": "object",
+        "required": ["accessToken", "refreshToken"],
+        "properties": {
+          "accessToken": { "type": "string" },
+          "refreshToken": { "type": "string" }
+        }
+      },
+      "RefreshBody": {
+        "type": "object",
+        "required": ["refreshToken"],
+        "properties": {
+          "refreshToken": { "type": "string" }
+        }
+      },
+      "TotpBody": {
+        "type": "object",
+        "required": ["totp"],
+        "properties": {
+          "totp": { "type": "string", "pattern": "^[0-9]{6}$" }
+        }
+      },
+      "Setup2FAResponse": {
+        "type": "object",
+        "required": ["otpauthUrl", "qrDataUrl"],
+        "properties": {
+          "otpauthUrl": { "type": "string" },
+          "qrDataUrl": { "type": "string", "description": "data:image/png;base64,..." }
+        }
+      },
+      "MessageResponse": {
+        "type": "object",
+        "required": ["message"],
+        "properties": {
+          "message": { "type": "string" }
+        }
+      },
+      "WalletBalance": {
+        "type": "object",
+        "required": ["balancePesewas", "balanceGHS", "formatted"],
+        "properties": {
+          "balancePesewas": { "type": "integer" },
+          "balanceGHS": { "type": "string" },
+          "formatted": { "type": "string" }
+        }
+      },
+      "TransactionItem": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "type": { "type": "string", "enum": ["DEPOSIT", "WITHDRAWAL"] },
+          "amountPesewas": { "type": "integer" },
+          "balanceAfterPesewas": { "type": "integer" },
+          "status": { "type": "string" },
+          "paystackReference": { "type": "string", "nullable": true },
+          "description": { "type": "string", "nullable": true },
+          "createdAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "PaginatedTransactions": {
+        "type": "object",
+        "required": ["items", "total", "page", "pageSize"],
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/TransactionItem" } },
+          "total": { "type": "integer" },
+          "page": { "type": "integer" },
+          "pageSize": { "type": "integer" }
+        }
+      },
+      "DepositInitiateBody": {
+        "type": "object",
+        "required": ["amountGHS"],
+        "properties": {
+          "amountGHS": { "type": "string", "example": "10.50", "description": "GHS amount, max 2 decimal places" }
+        }
+      },
+      "DepositInitiateResponse": {
+        "type": "object",
+        "required": ["reference", "amountPesewas", "publicKey"],
+        "properties": {
+          "reference": { "type": "string" },
+          "amountPesewas": { "type": "integer" },
+          "publicKey": { "type": "string" }
+        }
+      },
+      "TransferInitiateBody": {
+        "type": "object",
+        "required": ["amountGHS", "momoNumber", "momoNetwork"],
+        "properties": {
+          "amountGHS": { "type": "string", "example": "10.00" },
+          "momoNumber": { "type": "string", "example": "0244123456" },
+          "momoNetwork": {
+            "type": "string",
+            "enum": ["MTN", "TELECEL", "AIRTELTIGO"]
+          }
+        }
+      },
+      "TransferInitiateResponse": {
+        "type": "object",
+        "required": ["message", "transferId", "status"],
+        "properties": {
+          "message": { "type": "string", "example": "Transfer initiated." },
+          "transferId": { "type": "string", "format": "uuid" },
+          "status": {
+            "type": "string",
+            "enum": ["INITIATED", "PENDING", "SUCCESS", "FAILED", "REVERSED"]
+          }
+        }
+      },
+      "TransferRecord": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string", "format": "uuid" },
+          "userId": { "type": "string", "format": "uuid" },
+          "amountPesewas": { "type": "integer" },
+          "momoNumber": { "type": "string" },
+          "momoNetwork": { "type": "string" },
+          "recipientCode": { "type": "string", "nullable": true },
+          "paystackTransferRef": { "type": "string", "nullable": true },
+          "transferCode": { "type": "string", "nullable": true },
+          "status": { "type": "string" },
+          "failureReason": { "type": "string", "nullable": true },
+          "resolvedAt": { "type": "string", "format": "date-time", "nullable": true },
+          "transactionId": { "type": "string", "nullable": true },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "updatedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "PaginatedTransfers": {
+        "type": "object",
+        "required": ["items", "total", "page", "pageSize"],
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/TransferRecord" } },
+          "total": { "type": "integer" },
+          "page": { "type": "integer" },
+          "pageSize": { "type": "integer" }
+        }
+      },
+      "DashboardResponse": {
+        "type": "object",
+        "required": [
+          "todayDepositsPesewas",
+          "todayWithdrawalsPesewas",
+          "pendingTransfers",
+          "totalWalletBalancePesewas"
+        ],
+        "properties": {
+          "todayDepositsPesewas": { "type": "integer" },
+          "todayWithdrawalsPesewas": { "type": "integer" },
+          "pendingTransfers": { "type": "integer" },
+          "totalWalletBalancePesewas": { "type": "integer" }
+        }
+      },
+      "AdminUserRow": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "email": { "type": "string" },
+          "phone": { "type": "string" },
+          "fullName": { "type": "string" },
+          "role": { "type": "string" },
+          "isActive": { "type": "boolean" },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "wallet": {
+            "type": "object",
+            "properties": {
+              "balancePesewas": { "type": "integer" }
+            }
+          }
+        }
+      },
+      "PaginatedAdminUsers": {
+        "type": "object",
+        "required": ["items", "total", "page", "pageSize"],
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/AdminUserRow" } },
+          "total": { "type": "integer" },
+          "page": { "type": "integer" },
+          "pageSize": { "type": "integer" }
+        }
+      },
+      "ReconciliationLogRow": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "paystackBalancePesewas": { "type": "integer" },
+          "dbWalletTotalPesewas": { "type": "integer" },
+          "discrepancyPesewas": { "type": "integer" },
+          "flagged": { "type": "boolean" },
+          "note": { "type": "string", "nullable": true },
+          "checkedAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "PaginatedReconciliation": {
+        "type": "object",
+        "required": ["items", "total", "page", "pageSize"],
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/ReconciliationLogRow" } },
+          "total": { "type": "integer" },
+          "page": { "type": "integer" },
+          "pageSize": { "type": "integer" }
+        }
+      },
+      "PendingTransfersResponse": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "allOf": [
+                { "$ref": "#/components/schemas/TransferRecord" },
+                {
+                  "type": "object",
+                  "properties": {
+                    "user": {
+                      "type": "object",
+                      "properties": {
+                        "email": { "type": "string" },
+                        "fullName": { "type": "string" }
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "WebhookErrorBody": {
+        "type": "object",
+        "properties": {
+          "error": { "type": "string" }
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": {
+        "description": "**400** — Invalid JSON shape (Zod `details`) or business rule (`AppError`).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "oneOf": [
+                { "$ref": "#/components/schemas/ValidationErrorBody" },
+                { "$ref": "#/components/schemas/AppErrorBody" }
+              ]
+            }
+          }
+        }
+      },
+      "Unauthorized": {
+        "description": "**401** — Missing/invalid Bearer token, invalid credentials, or `{ error: \"Unauthorized\" }` from controller.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "oneOf": [{ "$ref": "#/components/schemas/UnauthorizedBody" }, { "$ref": "#/components/schemas/AppErrorBody" }]
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "**403** — `AppError` (e.g. 2FA required, not admin).",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/AppErrorBody" }
+          }
+        }
+      },
+      "NotFound": {
+        "description": "**404** — Resource not found (`AppError` or global not-found handler).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "oneOf": [{ "$ref": "#/components/schemas/AppErrorBody" }, { "$ref": "#/components/schemas/UnauthorizedBody" }]
+            },
+            "examples": {
+              "notFound": { "value": { "error": "Not found" } }
+            }
+          }
+        }
+      },
+      "Conflict": {
+        "description": "**409** — Duplicate email/phone or admin already exists.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/AppErrorBody" }
+          }
+        }
+      },
+      "TooManyRequests": {
+        "description": "**429** — TOTP rate lock / too many attempts.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/AppErrorBody" }
+          }
+        }
+      },
+      "BadGateway": {
+        "description": "**502** — Upstream Paystack failure during transfer.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/AppErrorBody" }
+          }
+        }
+      },
+      "ServiceUnavailable": {
+        "description": "**503** — Bootstrap disabled or unavailable.",
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/AppErrorBody" }
+          }
+        }
+      },
+      "InternalServerError": {
+        "description": "**500** — Unhandled error.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["error"],
+              "properties": {
+                "error": { "type": "string", "example": "Internal server error" }
+              }
+            }
+          }
+        }
+      },
+      "NoContent": {
+        "description": "**204** — Success, empty body."
+      }
+    }
+  },
+  "paths": {
+    "/api/auth/register": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Register",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RegisterBody" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "User and wallet created.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RegisterCreated" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/auth/bootstrap-admin": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Bootstrap first administrator",
+        "description": "Only when `BOOTSTRAP_ADMIN_SECRET` is set and no user has role ADMIN yet. Disable secret after first deploy.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/BootstrapAdminBody" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Admin user created.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RegisterCreated" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "403": {
+            "description": "**403** — Wrong `secret`.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AppErrorBody" }
+              }
+            }
+          },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "503": { "$ref": "#/components/responses/ServiceUnavailable" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Login",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/LoginBody" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Either `requires2FA` + `preAuthToken`, or access + refresh tokens.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/LoginResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": {
+            "description": "**401** — Invalid credentials (`AppError`).",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AppErrorBody" }
+              }
+            }
+          },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/auth/verify-2fa": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Complete login with TOTP",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/Verify2FABody" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Access + refresh tokens.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TokensPair" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/auth/refresh": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Refresh access token",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RefreshBody" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Rotated token pair.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TokensPair" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": {
+            "description": "**401** — Invalid/expired refresh token.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AppErrorBody" }
+              }
+            }
+          },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Logout (invalidate refresh token)",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/RefreshBody" }
+            }
+          }
+        },
+        "responses": {
+          "204": { "$ref": "#/components/responses/NoContent" },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/auth/setup-2fa": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Start 2FA setup (QR / otpauth URL)",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Authenticator URLs.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Setup2FAResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/auth/confirm-2fa": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Confirm 2FA with first TOTP code",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TotpBody" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "2FA enabled.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MessageResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/auth/disable-2fa": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Disable 2FA (requires TOTP + completed 2FA setup)",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TotpBody" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "2FA disabled.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/MessageResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/wallet/balance": {
+      "get": {
+        "tags": ["Wallet"],
+        "summary": "Wallet balance",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Balance.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/WalletBalance" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": {
+            "description": "**404** — Wallet missing.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AppErrorBody" }
+              }
+            }
+          },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/wallet/transactions": {
+      "get": {
+        "tags": ["Wallet"],
+        "summary": "Paginated transactions",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "schema": { "type": "integer", "minimum": 1, "default": 1 }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paged list.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PaginatedTransactions" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/deposit/initiate": {
+      "post": {
+        "tags": ["Deposit"],
+        "summary": "Create pending deposit + Paystack reference",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DepositInitiateBody" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Paystack reference and public key.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DepositInitiateResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": {
+            "description": "**404** — Wallet not found.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AppErrorBody" }
+              }
+            }
+          },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/transfer/initiate": {
+      "post": {
+        "tags": ["Transfer"],
+        "summary": "Withdraw to MoMo (async)",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/TransferInitiateBody" }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Transfer row created; Paystack called.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TransferInitiateResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": {
+            "description": "**404** — Wallet not found.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AppErrorBody" }
+              }
+            }
+          },
+          "502": { "$ref": "#/components/responses/BadGateway" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/transfer/history": {
+      "get": {
+        "tags": ["Transfer"],
+        "summary": "Paginated transfers",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "schema": { "type": "integer", "default": 1 }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "schema": { "type": "integer", "default": 20 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paged transfers.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PaginatedTransfers" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/transfer/{id}": {
+      "get": {
+        "tags": ["Transfer"],
+        "summary": "Single transfer",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Transfer row.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/TransferRecord" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": {
+            "description": "**404** — Not found or not owned by user.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AppErrorBody" }
+              }
+            }
+          },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/webhook/paystack": {
+      "post": {
+        "tags": ["Webhook"],
+        "summary": "Paystack webhooks",
+        "description": "Send **raw JSON body**; signed with `x-paystack-signature` (HMAC-SHA512). Do not use Bearer auth.",
+        "responses": {
+          "200": {
+            "description": "Processed (empty body).",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object", "nullable": true },
+                "examples": {
+                  "empty": { "value": null }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "**400** — Invalid JSON.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/WebhookErrorBody" }
+              }
+            }
+          },
+          "401": {
+            "description": "**401** — Invalid `x-paystack-signature`.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/WebhookErrorBody" }
+              }
+            }
+          },
+          "500": {
+            "description": "**500** — Handler threw after accepting webhook.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/WebhookErrorBody" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/dashboard": {
+      "get": {
+        "tags": ["Admin"],
+        "summary": "Dashboard aggregates",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Totals.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DashboardResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/admin/users": {
+      "get": {
+        "tags": ["Admin"],
+        "summary": "List users + wallet balances",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "schema": { "type": "integer", "default": 1 }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "schema": { "type": "integer", "default": 50 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paged users.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PaginatedAdminUsers" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/admin/reconciliation": {
+      "get": {
+        "tags": ["Admin"],
+        "summary": "Reconciliation logs",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "schema": { "type": "integer", "default": 1 }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "schema": { "type": "integer", "default": 30 }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Paged logs.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PaginatedReconciliation" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/admin/reconciliation/run": {
+      "post": {
+        "tags": ["Admin"],
+        "summary": "Run reconciliation now",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "204": { "$ref": "#/components/responses/NoContent" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/admin/transfers/pending": {
+      "get": {
+        "tags": ["Admin"],
+        "summary": "Pending transfers",
+        "security": [{ "bearerAuth": [] }],
+        "responses": {
+          "200": {
+            "description": "Pending transfers with user subset.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/PendingTransfersResponse" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/admin/transfers/{id}/resolve": {
+      "post": {
+        "tags": ["Admin"],
+        "summary": "Resolve stuck transfer via Paystack status",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "204": { "$ref": "#/components/responses/NoContent" },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": {
+            "description": "**404** — Transfer not found.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AppErrorBody" }
+              }
+            }
+          },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/admin/users/{id}/suspend": {
+      "post": {
+        "tags": ["Admin"],
+        "summary": "Suspend user",
+        "security": [{ "bearerAuth": [] }],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string", "format": "uuid" }
+          }
+        ],
+        "responses": {
+          "204": { "$ref": "#/components/responses/NoContent" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": {
+            "description": "**404** — User not found.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AppErrorBody" }
+              }
+            }
+          },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    }
+  }
+}
