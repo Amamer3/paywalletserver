@@ -8,5 +8,6 @@ const r = Router();
 
 r.use(authenticate, require2FA, depositUserLimiter());
 r.post('/initiate', c.initiate);
+r.post('/verify', c.verify);
 
 export const depositRoutes = r;

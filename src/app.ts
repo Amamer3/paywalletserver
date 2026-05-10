@@ -68,11 +68,28 @@ const depositPaystackDemoHtml = `<!DOCTYPE html>
           amount: data.amountPesewas,
           currency: data.currency || 'GHS',
           ref: data.reference,
-          callback: function () {
-            setStatus('Charge submitted. Webhook will confirm; check wallet balance.');
+          callback: function (response) {
+            setStatus('Confirming with API…');
+            fetch('/api/deposit/verify', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: 'Bearer ' + token,
+              },
+              body: JSON.stringify({ reference: response.reference }),
+            })
+              .then(function (r) { return r.json().then(function (j) { return { ok: r.ok, j: j }; }); })
+              .then(function (x) {
+                if (!x.ok) {
+                  setStatus('Verify failed: ' + (x.j.error || JSON.stringify(x.j)));
+                  return;
+                }
+                setStatus('Done. Balance: ' + x.j.formatted + ' (' + x.j.outcome + ').');
+              })
+              .catch(function (e) { setStatus(String(e && e.message ? e.message : e)); });
           },
           onClose: function () {
-            setStatus('Paystack window closed.');
+            setStatus('Paystack window closed. If you paid, open wallet or retry verify from your app.');
           },
         });
         handler.openIframe();

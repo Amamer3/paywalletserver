@@ -3,6 +3,7 @@ import type { Prisma } from '@prisma/client';
 import type { NextFunction, Request, Response } from 'express';
 import { prisma } from '../../config/db';
 import { env } from '../../config/env';
+import { applyDepositChargeSuccess } from '../deposit/depositFinalize.service';
 import { notifyUser } from '../../utils/notify';
 import { isPrismaUniqueViolation } from '../../utils/prismaErrors';
 
@@ -94,50 +95,17 @@ async function handleChargeSuccess(event: PaystackEvent): Promise<void> {
     return;
   }
 
-  const pending = await prisma.transaction.findUnique({
-    where: { paystackReference: reference },
-  });
-  if (!pending || pending.status !== 'PENDING') {
-    return;
-  }
-
   const key = idemKeyFor(event);
 
-  try {
-    await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
-      await tx.idempotencyKey.create({ data: { key } });
+  const result = await applyDepositChargeSuccess({
+    reference,
+    metadata: event.data as object,
+    idempotencyKey: key,
+  });
 
-      const transaction = await tx.transaction.findUnique({
-        where: { paystackReference: reference },
-        include: { user: { include: { wallet: true } } },
-      });
-
-      if (!transaction?.user.wallet) {
-        throw new Error('Wallet missing for deposit');
-      }
-
-      const updatedWallet = await tx.wallet.update({
-        where: { userId: transaction.userId },
-        data: { balancePesewas: { increment: transaction.amountPesewas } },
-      });
-
-      await tx.transaction.update({
-        where: { id: transaction.id },
-        data: {
-          status: 'SUCCESS',
-          balanceAfterPesewas: updatedWallet.balancePesewas,
-          metadata: event.data as object,
-        },
-      });
-    });
-  } catch (e) {
-    if (isPrismaUniqueViolation(e)) {
-      return;
-    }
-    throw e;
+  if (result.status === 'credited') {
+    await notifyUser(result.userId, 'Deposit successful', event.data.amount);
   }
-
-  await notifyUser(pending.userId, 'Deposit successful', event.data.amount);
 }
 
 async function handleTransferSuccess(event: PaystackEvent): Promise<void> {

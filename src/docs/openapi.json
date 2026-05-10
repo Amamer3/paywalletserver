@@ -210,6 +210,27 @@
           "currency": { "type": "string", "enum": ["GHS"] }
         }
       },
+      "DepositVerifyBody": {
+        "type": "object",
+        "required": ["reference"],
+        "properties": {
+          "reference": { "type": "string", "description": "Same reference returned from initiate / Paystack callback" }
+        }
+      },
+      "DepositVerifyResponse": {
+        "type": "object",
+        "required": ["outcome", "balancePesewas", "balanceGHS", "formatted"],
+        "properties": {
+          "outcome": {
+            "type": "string",
+            "enum": ["credited", "already_success", "still_pending", "failed_on_paystack"],
+            "description": "credited = wallet updated; already_success = webhook or prior verify; still_pending / failed_on_paystack = Paystack not successful yet"
+          },
+          "balancePesewas": { "type": "integer" },
+          "balanceGHS": { "type": "string" },
+          "formatted": { "type": "string" }
+        }
+      },
       "TransferInitiateBody": {
         "type": "object",
         "required": ["amountGHS", "momoNumber", "momoNetwork"],
@@ -812,6 +833,60 @@
             }
           },
           "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
+    "/api/deposit/verify": {
+      "post": {
+        "tags": ["Deposit"],
+        "summary": "Verify payment with Paystack and credit wallet (if webhook missed)",
+        "description": "Calls Paystack transaction verify, then credits the wallet when status is success. Use after Paystack Inline completes—especially when the server is not reachable by webhooks (e.g. localhost).",
+        "security": [{ "bearerAuth": [] }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/DepositVerifyBody" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Verification result and current balance.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/DepositVerifyResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": {
+            "description": "No pending deposit for this reference / user.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AppErrorBody" }
+              }
+            }
+          },
+          "409": {
+            "description": "Verified Paystack amount does not match pending deposit.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AppErrorBody" }
+              }
+            }
+          },
+          "500": { "$ref": "#/components/responses/InternalServerError" },
+          "502": {
+            "description": "Paystack API error.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AppErrorBody" }
+              }
+            }
+          }
         }
       }
     },
