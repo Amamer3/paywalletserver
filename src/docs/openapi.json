@@ -201,11 +201,13 @@
       },
       "DepositInitiateResponse": {
         "type": "object",
-        "required": ["reference", "amountPesewas", "publicKey"],
+        "required": ["reference", "amountPesewas", "publicKey", "email", "currency"],
         "properties": {
-          "reference": { "type": "string" },
-          "amountPesewas": { "type": "integer" },
-          "publicKey": { "type": "string" }
+          "reference": { "type": "string", "description": "Paystack transaction reference (pass as ref to Inline JS)" },
+          "amountPesewas": { "type": "integer", "description": "Amount in pesewas for Paystack Inline amount field" },
+          "publicKey": { "type": "string" },
+          "email": { "type": "string", "format": "email", "description": "Customer email for Paystack Inline" },
+          "currency": { "type": "string", "enum": ["GHS"] }
         }
       },
       "TransferInitiateBody": {

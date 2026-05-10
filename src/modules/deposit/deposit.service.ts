@@ -6,7 +6,13 @@ import { isValidAmountPesewas, toPesewas } from '../../utils/money';
 export async function initiateDeposit(
   userId: string,
   amountGhs: string
-): Promise<{ reference: string; amountPesewas: number; publicKey: string }> {
+): Promise<{
+  reference: string;
+  amountPesewas: number;
+  publicKey: string;
+  email: string;
+  currency: 'GHS';
+}> {
   const amountPesewas = toPesewas(amountGhs);
   if (!isValidAmountPesewas(amountPesewas)) {
     throw new AppError(400, 'Amount must be between GHS 1.00 and GHS 10,000.00');
@@ -15,6 +21,14 @@ export async function initiateDeposit(
   const wallet = await prisma.wallet.findUnique({ where: { userId } });
   if (!wallet) {
     throw new AppError(404, 'Wallet not found');
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { email: true },
+  });
+  if (!user) {
+    throw new AppError(404, 'User not found');
   }
 
   const reference = `DEP_${userId}_${Date.now()}`;
@@ -35,5 +49,7 @@ export async function initiateDeposit(
     reference,
     amountPesewas,
     publicKey: env.PAYSTACK_PUBLIC_KEY,
+    email: user.email,
+    currency: 'GHS',
   };
 }
