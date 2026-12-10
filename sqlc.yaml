@@ -1,0 +1,12 @@
+# Optional: regenerate typed queries later with `sqlc generate`.
+# The runtime currently uses the hand-written pgx store in internal/store.
+version: "2"
+sql:
+  - engine: "postgresql"
+    queries: "internal/store/queries"
+    schema: "migrations"
+    gen:
+      go:
+        package: "sqlcdb"
+        out: "internal/store/sqlcdb"
+        sql_package: "pgx/v5"

@@ -1,6 +1,13 @@
 # Dependencies
 node_modules/
 
+# Go
+bin/
+*.exe
+*.test
+*.out
+vendor/
+
 # Build output
 dist/
 build/

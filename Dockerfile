@@ -1,37 +1,18 @@
 # syntax=docker/dockerfile:1
 
-FROM node:20-bookworm-slim AS builder
+FROM golang:1.27-bookworm AS builder
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -ldflags="-s -w" -o /out/paywallet ./cmd/api
 
+FROM gcr.io/distroless/static-debian12:nonroot
 WORKDIR /app
-
-RUN apt-get update && apt-get install -y openssl ca-certificates && rm -rf /var/lib/apt/lists/*
-
-COPY package.json package-lock.json ./
-COPY prisma ./prisma/
-
-RUN npm ci
-
-COPY tsconfig.json ./
-COPY src ./src/
-
-RUN npx prisma generate && npm run build
-
-FROM node:20-bookworm-slim AS runner
-
-WORKDIR /app
-
+COPY --from=builder /out/paywallet /app/paywallet
+COPY migrations /app/migrations
+COPY api /app/api
 ENV NODE_ENV=production
-
-RUN apt-get update && apt-get install -y openssl ca-certificates && rm -rf /var/lib/apt/lists/*
-
-COPY package.json package-lock.json ./
-COPY prisma ./prisma/
-
-RUN npm ci --omit=dev && npm cache clean --force
-
-COPY --from=builder /app/dist ./dist
-COPY --from=builder /app/node_modules/.prisma ./node_modules/.prisma
-
 EXPOSE 5000
-
-CMD ["npm", "run", "start:docker"]
+USER nonroot:nonroot
+ENTRYPOINT ["/app/paywallet"]
