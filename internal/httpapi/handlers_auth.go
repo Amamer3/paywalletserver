@@ -36,29 +36,57 @@ func validPassword(p string) bool {
 	return hasUpper && hasDigit && hasSpecial
 }
 
+func (h *AuthHandlers) SendPhoneOTP(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Phone string `json:"phone"`
+	}
+	if err := DecodeJSON(r, &body); err != nil || !ghPhoneRE.MatchString(strings.ReplaceAll(body.Phone, " ", "")) {
+		WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "Enter a valid Ghana phone number"})
+		return
+	}
+	phone := strings.ReplaceAll(body.Phone, " ", "")
+	otpID, err := h.Auth.SendPhoneOTP(r.Context(), phone)
+	if err != nil {
+		WriteError(w, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"otpId":             otpID,
+		"expiresInMinutes":  5,
+		"message":           "Verification code sent by SMS",
+	})
+}
+
 func (h *AuthHandlers) Register(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Email    string `json:"email"`
 		Phone    string `json:"phone"`
 		FullName string `json:"fullName"`
 		Password string `json:"password"`
+		OTPID    string `json:"otpId"`
+		Code     string `json:"code"`
 	}
 	if err := DecodeJSON(r, &body); err != nil {
 		WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "Validation failed"})
 		return
 	}
-	if !strings.Contains(body.Email, "@") || !ghPhoneRE.MatchString(body.Phone) || len(body.FullName) < 2 || !validPassword(body.Password) {
+	phone := strings.ReplaceAll(body.Phone, " ", "")
+	if !strings.Contains(body.Email, "@") || !ghPhoneRE.MatchString(phone) || len(body.FullName) < 2 || !validPassword(body.Password) {
 		WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "Validation failed"})
 		return
 	}
-	id, err := h.Auth.Register(r.Context(), body.Email, body.Phone, body.FullName, body.Password)
+	if !totpRE.MatchString(strings.TrimSpace(body.Code)) {
+		WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "Enter the 6-digit SMS code"})
+		return
+	}
+	id, err := h.Auth.Register(r.Context(), body.Email, phone, body.FullName, body.Password, body.OTPID, body.Code)
 	if err != nil {
 		WriteError(w, err)
 		return
 	}
 	WriteJSON(w, http.StatusCreated, map[string]string{
 		"userId":  id,
-		"message": "Registered. Set up two-factor authentication before your first deposit.",
+		"message": "Registered successfully. You can enable two-factor authentication anytime in Settings.",
 	})
 }
 

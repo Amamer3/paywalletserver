@@ -56,12 +56,41 @@
       },
       "RegisterBody": {
         "type": "object",
-        "required": ["email", "phone", "fullName", "password"],
+        "required": ["email", "phone", "fullName", "password", "otpId", "code"],
         "properties": {
           "email": { "type": "string", "format": "email" },
           "phone": { "type": "string", "example": "+233241234567" },
           "fullName": { "type": "string" },
-          "password": { "type": "string", "minLength": 8 }
+          "password": { "type": "string", "minLength": 8 },
+          "otpId": {
+            "type": "string",
+            "description": "From POST /api/auth/send-phone-otp"
+          },
+          "code": {
+            "type": "string",
+            "pattern": "^[0-9]{6}$",
+            "description": "6-digit SMS code"
+          }
+        }
+      },
+      "SendPhoneOTPBody": {
+        "type": "object",
+        "required": ["phone"],
+        "properties": {
+          "phone": {
+            "type": "string",
+            "example": "0245551234",
+            "description": "Ghana number: 0XXXXXXXXX or +233XXXXXXXXX"
+          }
+        }
+      },
+      "SendPhoneOTPResponse": {
+        "type": "object",
+        "required": ["otpId", "message"],
+        "properties": {
+          "otpId": { "type": "string" },
+          "expiresInMinutes": { "type": "integer", "example": 5 },
+          "message": { "type": "string" }
         }
       },
       "RegisterCreated": {
@@ -479,10 +508,49 @@
     }
   },
   "paths": {
+    "/api/auth/send-phone-otp": {
+      "post": {
+        "tags": ["Auth"],
+        "summary": "Send signup phone OTP",
+        "description": "Sends a 6-digit SMS code via SasuSync. Required before register.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/SendPhoneOTPBody" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OTP sent.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SendPhoneOTPResponse" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "409": { "$ref": "#/components/responses/Conflict" },
+          "429": {
+            "description": "A code was already sent; wait or reuse it.",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AppErrorBody" }
+              }
+            }
+          },
+          "502": { "$ref": "#/components/responses/BadGateway" },
+          "503": { "$ref": "#/components/responses/ServiceUnavailable" },
+          "500": { "$ref": "#/components/responses/InternalServerError" }
+        }
+      }
+    },
     "/api/auth/register": {
       "post": {
         "tags": ["Auth"],
         "summary": "Register",
+        "description": "Creates the user after verifying the SMS code from send-phone-otp.",
         "requestBody": {
           "required": true,
           "content": {
@@ -502,6 +570,8 @@
           },
           "400": { "$ref": "#/components/responses/BadRequest" },
           "409": { "$ref": "#/components/responses/Conflict" },
+          "502": { "$ref": "#/components/responses/BadGateway" },
+          "503": { "$ref": "#/components/responses/ServiceUnavailable" },
           "500": { "$ref": "#/components/responses/InternalServerError" }
         }
       }

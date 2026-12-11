@@ -46,7 +46,7 @@ func main() {
 
 	ps := paystack.New(cfg.PaystackSecretKey)
 	n := notify.New(cfg, st)
-	authSvc := auth.NewService(cfg, st)
+	authSvc := auth.NewService(cfg, st, n)
 	walletSvc := wallet.NewService(st)
 	depositSvc := deposit.NewService(cfg, st, ps, walletSvc, n)
 	transferSvc := transfer.NewService(st, ps, n)

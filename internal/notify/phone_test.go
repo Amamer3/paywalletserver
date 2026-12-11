@@ -11,7 +11,7 @@ func TestNormalizeGHPhone(t *testing.T) {
 		"bad":           "",
 	}
 	for in, want := range cases {
-		if got := normalizeGHPhone(in); got != want {
+		if got := NormalizeGHPhone(in); got != want {
 			t.Fatalf("%q: got %q want %q", in, got, want)
 		}
 	}

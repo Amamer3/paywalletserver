@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"errors"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -38,6 +40,48 @@ func (s *Store) CreateUserWithWallet(ctx context.Context, u User, walletID strin
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+func (s *Store) PhoneTaken(ctx context.Context, phone string) (bool, error) {
+	variants := phoneVariants(phone)
+	if len(variants) == 0 {
+		return false, nil
+	}
+	for _, p := range variants {
+		var n int
+		if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM "User" WHERE "phone"=$1`, p).Scan(&n); err != nil {
+			return false, err
+		}
+		if n > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (s *Store) EmailTaken(ctx context.Context, email string) (bool, error) {
+	var n int
+	err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM "User" WHERE "email"=$1`, strings.ToLower(email)).Scan(&n)
+	return n > 0, err
+}
+
+func phoneVariants(phone string) []string {
+	d := regexp.MustCompile(`\D+`).ReplaceAllString(strings.TrimSpace(phone), "")
+	var core string
+	switch {
+	case strings.HasPrefix(d, "233") && len(d) == 12:
+		core = d[3:]
+	case strings.HasPrefix(d, "0") && len(d) == 10:
+		core = d[1:]
+	case len(d) == 9:
+		core = d
+	default:
+		if phone != "" {
+			return []string{phone}
+		}
+		return nil
+	}
+	return []string{"0" + core, "+233" + core, "233" + core}
 }
 
 func (s *Store) GetUserByEmail(ctx context.Context, email string) (*User, error) {

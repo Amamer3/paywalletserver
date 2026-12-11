@@ -75,6 +75,7 @@ func NewRouter(d Deps) http.Handler {
 			verifyLim := middleware.RateLimit(15*time.Minute, 5, func(r *http.Request) string {
 				return "v2fa:" + middleware.ClientIP(r)
 			})
+			ar.With(authLim).Post("/send-phone-otp", authH.SendPhoneOTP)
 			ar.With(authLim).Post("/register", authH.Register)
 			ar.With(authLim).Post("/bootstrap-admin", authH.BootstrapAdmin)
 			ar.With(authLim).Post("/login", authH.Login)
@@ -91,8 +92,8 @@ func NewRouter(d Deps) http.Handler {
 		})
 
 		api.Group(func(secured chi.Router) {
+			// JWT only — 2FA is optional and enforced at login when the user has enabled it.
 			secured.Use(middleware.Authenticate(d.Cfg))
-			secured.Use(middleware.Require2FA(d.Auth))
 
 			secured.Get("/wallet/balance", walletH.Balance)
 			secured.Get("/wallet/transactions", walletH.Transactions)
@@ -207,7 +208,7 @@ const depositDemoHTML = `<!DOCTYPE html>
         if (typeof PaystackPop === 'undefined') { setStatus('Paystack inline.js did not load.'); return; }
         var handler = PaystackPop.setup({
           key: data.publicKey, email: data.email, amount: data.amountPesewas,
-          currency: data.currency || 'GHS', ref: data.reference,
+          currency: data.currency || 'GHS', ref: data.reference, channels: ['card'],
           callback: function (response) {
             setStatus('Confirming with API…');
             fetch('/api/deposit/verify', {

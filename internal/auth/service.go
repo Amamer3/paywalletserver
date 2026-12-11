@@ -17,6 +17,7 @@ import (
 
 	"paywallet/internal/apperr"
 	"paywallet/internal/config"
+	"paywallet/internal/notify"
 	"paywallet/internal/store"
 )
 
@@ -27,15 +28,78 @@ const (
 )
 
 type Service struct {
-	cfg   *config.Config
-	store *store.Store
+	cfg    *config.Config
+	store  *store.Store
+	notify *notify.Notifier
 }
 
-func NewService(cfg *config.Config, st *store.Store) *Service {
-	return &Service{cfg: cfg, store: st}
+func NewService(cfg *config.Config, st *store.Store, n *notify.Notifier) *Service {
+	return &Service{cfg: cfg, store: st, notify: n}
 }
 
-func (s *Service) Register(ctx context.Context, email, phone, fullName, password string) (string, error) {
+func (s *Service) SendPhoneOTP(ctx context.Context, phone string) (otpID string, err error) {
+	taken, err := s.store.PhoneTaken(ctx, phone)
+	if err != nil {
+		return "", err
+	}
+	if taken {
+		return "", apperr.New(409, "Phone number already registered")
+	}
+	if s.notify == nil || s.cfg.SasuSyncAPIKey == "" {
+		return "", apperr.New(503, "Phone verification is unavailable")
+	}
+	otpID, err = s.notify.GenerateOTP(ctx, phone)
+	if err != nil {
+		msg := err.Error()
+		if strings.Contains(msg, "429") || strings.Contains(strings.ToLower(msg), "pending") {
+			return "", apperr.New(429, "A code was already sent. Wait a moment or use the existing code.")
+		}
+		return "", apperr.New(502, "Could not send verification code")
+	}
+	return otpID, nil
+}
+
+func (s *Service) Register(ctx context.Context, email, phone, fullName, password, otpID, code string) (string, error) {
+	if strings.TrimSpace(otpID) == "" || strings.TrimSpace(code) == "" {
+		return "", apperr.New(400, "Phone verification code is required")
+	}
+	if s.notify == nil || s.cfg.SasuSyncAPIKey == "" {
+		return "", apperr.New(503, "Phone verification is unavailable")
+	}
+	ok, reason, err := s.notify.VerifyOTP(ctx, otpID, code)
+	if err != nil {
+		return "", apperr.New(502, "Could not verify phone code")
+	}
+	if !ok {
+		switch reason {
+		case "expired":
+			return "", apperr.New(400, "That code expired. Request a new one.")
+		case "wrong_code":
+			return "", apperr.New(400, "Incorrect verification code")
+		case "no_pending_code":
+			return "", apperr.New(400, "No pending code. Request a new one.")
+		case "already_verified":
+			// allow continue
+		default:
+			return "", apperr.New(400, "Phone verification failed")
+		}
+	}
+
+	takenPhone, err := s.store.PhoneTaken(ctx, phone)
+	if err != nil {
+		return "", err
+	}
+	if takenPhone {
+		return "", apperr.New(409, "Phone number already registered")
+	}
+	takenEmail, err := s.store.EmailTaken(ctx, email)
+	if err != nil {
+		return "", err
+	}
+	if takenEmail {
+		return "", apperr.New(409, "Email already registered")
+	}
+
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcryptRounds)
 	if err != nil {
 		return "", err
